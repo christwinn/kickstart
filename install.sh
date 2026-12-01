@@ -88,6 +88,8 @@ function kickstart(){
     echo "PANIC: Requested Node $N exists" && \
     exit 1
 
+  [ ! -f "$DIR/ks.cfg" ] && echo "ks.cfg error" && exit 1;
+  
   # set up the kickstart node.cfg file
   cat $DIR/ks.cfg | sed "s/NODE/$N/" > /tmp/$N.cfg
 
