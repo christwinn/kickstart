@@ -1,0 +1,192 @@
+#!/bin/bash
+
+function usage(){
+
+  echo "Usage: $0 DIR NODE_PREAMBLE COUNT START_COUNT
+
+  DIR: configuration file directory
+    - ks.cfg
+        read as a complete kickstart config file
+    - vm.cfg
+        - ram
+        - vcpus
+        - path [ disk path ]
+        - size
+        - os_variant
+        - network [name]
+        - graphics
+        - iso [ for installer ]
+        
+  NODE_PREAMBLE: node prefix, i.e node, ansible, kickstarted
+  COUNT: number of nodes to make
+  START_COUNT: start at this number
+
+  Examples: 
+    $0 dir node        # creates node1
+    $0 dir ks 2        # creates ks1 ks2
+    $0 dir ansible 2 4 # creates ansible4 ansible5
+    $0 dir n 10 10     # creates n10 n11 n12 ... n19
+  "
+
+}
+
+function install_node(){
+
+  local NODE="$1"
+
+  [ ! -f "$DIR/vm.cfg" ] && echo "vm.cfg error" && exit 1;
+
+  declare $(<$DIR/vm.cfg)
+
+  # validate
+  [ -z $ram ]      && echo "Setting ram to default:2048"        && ram=2048
+  [ -z $vcpus ]    && echo "Setting vcpus to default:2"         && vcpus=2
+  [ -z $graphics ] && echo "Setting graphics to default:none"   && graphics=none
+  [ -z $size ]     && echo "Setting size to default:20"         && size=20
+  [ -z $network ]  && echo "Setting network to default:default" && network=default
+
+  [ -z $path ] && echo "FATAL: path not set" && exit 1;
+  [ -z $iso ] && echo "FATAL: iso not set" && exit 1;
+  [ -z $os_variant ] && echo "FATAL: os_variant not set" && exit 1;
+
+  # and if we are here we check the path
+  path=$(echo $path | sed "s/NODE/$NODE/")
+
+  # launch to a new terminal otherwise we 
+  virt-install --name $NODE \
+    --ram $ram \
+    --vcpus $vcpus \
+    --disk path=$path,size=$size \
+    --os-variant $os_variant \
+    --network network=$network \
+    --graphics $graphics \
+    --console pty,target_type=serial \
+    --location $iso \
+    --initrd-inject /tmp/$NODE.cfg \
+    --extra-args "inst.ks=file:/$NODE.cfg" \
+    --extra-args "console=ttyS0,115200" \
+    --noautoconsole \
+    --wait -1 < /dev/null > "/tmp/virt-install-${NODE}.log" 2>&1 &
+
+  echo "Initialsed installation of $NODE with kickstart script"
+
+}
+
+function kickstart(){
+
+  local N=$1
+
+  # check to see if node exists, quietly! 
+  # we do not want to panic people unnecessarily
+  # catch here is that if new node does not exist virsh shows an error :-) 
+  # use that error as a check without showing the error
+  # although we did previously test to get to this point lets be doubly sure
+
+  $(virsh dominfo $N 2>/dev/null > /dev/null) && \
+    echo "PANIC: Requested Node $N exists" && \
+    exit 1
+
+  # set up the kickstart node.cfg file
+  cat $DIR/ks.cfg | sed "s/NODE/$N/" > /tmp/$N.cfg
+
+  install_node "$N"
+
+}
+
+function validate_vm(){
+
+  local n=$1
+  echo "Validating $n"
+  virsh dominfo $n 2>/dev/null > /dev/null
+  return $?
+
+}
+
+function await(){
+
+  local QUE="$1"
+
+  while [ "$QUE" != "" ]; do
+
+    for Q in $QUE; do
+      if [ $(ps ax | grep -c "virt-install --name $Q") -eq 1 ]; then
+        QUE=${QUE//$Q /}
+      fi
+    done
+
+    c=10
+    while ((c--)); do
+      printf "Installation in progress for $QUE, next check in %d" "$c"
+      sleep 1;
+      printf "\r%b" "\033[2K"
+    done
+
+  done
+
+  echo "Installations completed"
+
+}
+
+[ $EUID != 0 ] && echo "Root required!" && exit 1
+
+# validate input
+[ -z $1 ] && usage && exit 1
+[ "$1" == "" ] && usage && exit 1
+[ "$2" == "" ] && usage && exit 1
+
+DIR=$1
+NODE=$2
+
+[[ ! -z $3 ]] && COUNT=$3 || COUNT=1
+[[ ! -z $4 ]] && START=$4 || START=1
+
+COUNT=$(($START+$COUNT))
+
+QUEUE=""
+REJECT=""
+
+# validate no vm overlap, reject those that do 
+while [ $START -lt $COUNT ]; do
+
+  ! validate_vm "$NODE$START" && \
+    QUEUE="$QUEUE$NODE$START " || \
+    REJECT="$REJECT$NODE$START "
+
+  #create_node $NODE$START
+  START=$(($START+1))
+done
+
+[ "$QUEUE" == "" ] && echo "Queue is empty" || echo "Validated: $QUEUE"
+[ "$REJECT" != "" ] && echo "----- REJECTED $REJECT -----"
+
+if [ "$QUEUE" != "" ]; then
+
+  REPLY=""
+  while [ "$REPLY" == "" ];
+  do
+    read -p "    Create 
+    $QUEUE?       
+    [y/n] "
+
+    [ "$REPLY" != "y" ] && [ "$REPLY" != "n" ] && \
+    echo "Incorrect choice, enter y or n" && \
+    REPLY=""
+  done
+
+  [ "$REPLY" != "y" ] && echo "Aborted" && exit 1;
+
+  for Q in $QUEUE; do
+    kickstart $Q
+  done
+
+  # wait for the installation to complete
+  await "$QUEUE"
+
+else
+
+  # if only rejects validate they are installed
+  await "$REJECT"
+
+fi
+
+
