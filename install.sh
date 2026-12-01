@@ -8,14 +8,16 @@ function usage(){
     - ks.cfg
         read as a complete kickstart config file
     - vm.cfg
-        - ram
-        - vcpus
-        - path [ disk path ]
-        - size
-        - os_variant
-        - network [name]
-        - graphics
-        - iso [ for installer ]
+      * required
+      - os_variant
+      - path [ disk path ]
+      - iso [ for installer ]
+      * optional 
+      - ram [2GiB]
+      - vcpus  [2]
+      - size [20GiB] 
+      - network [default]
+      - graphics [none]        
         
   NODE_PREAMBLE: node prefix, i.e node, ansible, kickstarted
   COUNT: number of nodes to make
