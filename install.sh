@@ -209,6 +209,29 @@ function await(){
 
 }
 
+function processed_time(){
+
+  local p=$1
+  #and we deduct from p so keep original
+  local o=$p
+
+  [ $p -gt 3600 ] && h=$((p/3600)) || h=0
+  p=$((p%3600))
+
+  [ $p -gt 60 ] && m=$((p/60)) || m=0
+  s=$((p%60))
+  
+  if [ $o -gt 3600 ]; then
+    printf "Completed in %s hrs %s mins %s secs" $h $m $s
+  else if [ $o -gt 60 ]; then
+    printf "Completed in %s mins & %s secs" $m $s
+  else 
+    printf "Completed in %s secs" $s
+  fi fi
+  
+}
+
+
 [ $EUID != 0 ] && echo "Root required!" && exit 1
 
 # validate input
@@ -223,4 +246,6 @@ n=$2
 [[ ! -z $4 ]] && s=$4 || s=1
 
 queue $d $n $c $s
+
+processed $SECONDS
 
