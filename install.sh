@@ -209,7 +209,7 @@ function await(){
 
 }
 
-function processed_time(){
+function processed(){
 
   local p=$1
   #and we deduct from p so keep original
