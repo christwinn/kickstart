@@ -32,13 +32,118 @@ function usage(){
 
 }
 
+function queue(){
+
+  local DIR=$1
+  local NODE=$2
+  local COUNT=$3
+  local START=$4
+  
+  QUEUE=""
+  REJECT=""
+
+  # adjust count to account for start
+  COUNT=$(($START+$COUNT))
+
+  # validate no vm overlap, reject those that do 
+  while [ $START -lt $COUNT ]; do
+
+    ! validate_vm "$NODE$START" && \
+      QUEUE="$QUEUE$NODE$START " || \
+      REJECT="$REJECT$NODE$START "
+
+    START=$(($START+1))
+
+  done
+
+  [ "$QUEUE" == "" ] && echo "Queue is empty" || echo "Validated $QUEUE"
+  [ "$REJECT" != "" ] && echo "----- REJECTED $REJECT -----"
+ 
+  process "$DIR" "$QUEUE" "$REJECT"
+
+}
+
+function validate_vm(){
+
+  local n=$1
+  echo "Validating $n"
+  return $(virsh dominfo $n 2>/dev/null > /dev/null)
+  #return $?
+
+}
+
+function process(){
+
+  local DIR=$1
+  local QUEUE=$2
+  local REJECT=$3
+
+  echo "Process $DIR $QUEUE"
+
+  if [ "$QUEUE" != "" ]; then
+
+    REPLY=""
+    while [ "$REPLY" == "" ];
+    do
+      read -p "Create $QUEUE? [y/n] "
+
+      [ "$REPLY" != "y" ] && [ "$REPLY" != "n" ] && \
+      echo "Incorrect choice, enter y or n" && \
+      REPLY=""      
+    done
+
+    [ "$REPLY" != "y" ] && echo "Aborted" && exit 1;
+
+    for Q in $QUEUE; do
+      kickstart "$DIR" "$Q"
+    done
+
+    # wait for the installation to complete
+    await "$QUEUE"
+
+  else
+
+    # if only rejects validate they are installed
+    await "$REJECT"
+
+  fi
+
+}
+
+function kickstart(){
+
+  local DIR=$1
+  local N=$2
+
+  # check to see if node exists, quietly! 
+  # we do not want to panic people unnecessarily
+  # catch here is that if new node does not exist virsh shows an error :-) 
+  # use that error as a check without showing the error
+  # although we did previously test to get to this point lets be doubly sure
+
+  $(virsh dominfo $N 2>/dev/null > /dev/null) && \
+    echo "PANIC: Requested Node $N exists" && \
+    exit 1
+
+  [ ! -f "$DIR/ks.cfg" ] && echo "ks.cfg error" && exit 1;
+  
+  # set up the kickstart node.cfg file
+  cat $DIR/ks.cfg | sed "s/NODE/$N/" > /tmp/$N.cfg
+
+  install_node "$DIR" "$N"
+
+}
+
 function install_node(){
 
-  local NODE="$1"
+  local DIR="$1"
+  local NODE="$2"
 
   [ ! -f "$DIR/vm.cfg" ] && echo "vm.cfg error" && exit 1;
 
-  declare $(<$DIR/vm.cfg)
+  #import the variables
+  . $DIR/vm.cfg
+  # declare $(<$DIR/vm.cfg) can't have comments
 
   # validate
   [ -z $ram ]      && echo "Setting ram to default:2048"        && ram=2048
@@ -74,38 +179,6 @@ function install_node(){
 
 }
 
-function kickstart(){
-
-  local N=$1
-
-  # check to see if node exists, quietly! 
-  # we do not want to panic people unnecessarily
-  # catch here is that if new node does not exist virsh shows an error :-) 
-  # use that error as a check without showing the error
-  # although we did previously test to get to this point lets be doubly sure
-
-  $(virsh dominfo $N 2>/dev/null > /dev/null) && \
-    echo "PANIC: Requested Node $N exists" && \
-    exit 1
-
-  [ ! -f "$DIR/ks.cfg" ] && echo "ks.cfg error" && exit 1;
-  
-  # set up the kickstart node.cfg file
-  cat $DIR/ks.cfg | sed "s/NODE/$N/" > /tmp/$N.cfg
-
-  install_node "$N"
-
-}
-
-function validate_vm(){
-
-  local n=$1
-  echo "Validating $n"
-  virsh dominfo $n 2>/dev/null > /dev/null
-  return $?
-
-}
-
 function await(){
 
   local QUE="$1"
@@ -114,16 +187,21 @@ function await(){
 
     for Q in $QUE; do
       if [ $(ps ax | grep -c "virt-install --name $Q") -eq 1 ]; then
+        echo "Installation completed setting autostart for $Q"
+        virsh autostart $Q
+        #and remove Q from QUE
         QUE=${QUE//$Q /}
       fi
     done
 
-    c=10
-    while ((c--)); do
-      printf "Installation in progress for $QUE, next check in %d" "$c"
-      sleep 1;
-      printf "\r%b" "\033[2K"
-    done
+    if [ "$QUE" != "" ]; then 
+      c=10
+      while ((c--)); do
+        printf "Installation in progress for $QUE, next check in %d" "$c"
+        sleep 1;
+        printf "\r%b" "\033[2K"
+      done
+    fi
 
   done
 
@@ -138,59 +216,11 @@ function await(){
 [ "$1" == "" ] && usage && exit 1
 [ "$2" == "" ] && usage && exit 1
 
-DIR=$1
-NODE=$2
+d=$1
+n=$2
 
-[[ ! -z $3 ]] && COUNT=$3 || COUNT=1
-[[ ! -z $4 ]] && START=$4 || START=1
+[[ ! -z $3 ]] && c=$3 || c=1
+[[ ! -z $4 ]] && s=$4 || s=1
 
-COUNT=$(($START+$COUNT))
-
-QUEUE=""
-REJECT=""
-
-# validate no vm overlap, reject those that do 
-while [ $START -lt $COUNT ]; do
-
-  ! validate_vm "$NODE$START" && \
-    QUEUE="$QUEUE$NODE$START " || \
-    REJECT="$REJECT$NODE$START "
-
-  #create_node $NODE$START
-  START=$(($START+1))
-done
-
-[ "$QUEUE" == "" ] && echo "Queue is empty" || echo "Validated: $QUEUE"
-[ "$REJECT" != "" ] && echo "----- REJECTED $REJECT -----"
-
-if [ "$QUEUE" != "" ]; then
-
-  REPLY=""
-  while [ "$REPLY" == "" ];
-  do
-    read -p "    Create 
-    $QUEUE?       
-    [y/n] "
-
-    [ "$REPLY" != "y" ] && [ "$REPLY" != "n" ] && \
-    echo "Incorrect choice, enter y or n" && \
-    REPLY=""
-  done
-
-  [ "$REPLY" != "y" ] && echo "Aborted" && exit 1;
-
-  for Q in $QUEUE; do
-    kickstart $Q
-  done
-
-  # wait for the installation to complete
-  await "$QUEUE"
-
-else
-
-  # if only rejects validate they are installed
-  await "$REJECT"
-
-fi
-
+queue $d $n $s $c
 
